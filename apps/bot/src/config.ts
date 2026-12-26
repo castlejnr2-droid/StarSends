@@ -12,6 +12,11 @@ const schema = z.object({
   WHATSAPP_APP_SECRET: z.string().default(""),
   // WhatsApp Business Account id. When set, the bot subscribes the app to it on start, so Meta sends it messages.
   WHATSAPP_WABA_ID: z.string().default(""),
+  // Twilio's WhatsApp test number (sandbox), used instead of Meta while Meta's account is restricted.
+  // When TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN are set, messages to real numbers go through Twilio.
+  TWILIO_ACCOUNT_SID: z.string().default(""),
+  TWILIO_AUTH_TOKEN: z.string().default(""),
+  TWILIO_WHATSAPP_FROM: z.string().default("whatsapp:+14155238886"),
   // The bot's own WhatsApp number in international format, used for claim links.
   BOT_NUMBER: z.string().default(""),
   // Name and language of an approved WhatsApp utility template, used to tell a past receiver about money

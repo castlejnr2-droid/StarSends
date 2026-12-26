@@ -73,9 +73,64 @@ export const isSimPhone = (p: string) => /^1\d{3}55501\d{2}$/.test(p);
 
 export interface SimMessage { at: number; text: string; buttons?: { id: string; title: string }[]; list?: boolean; link?: { label: string; url: string } }
 
+/** Checks Twilio's X-Twilio-Signature: HMAC-SHA1 of the full URL plus the sorted form fields. */
+export function validTwilioSignature(url: string, params: Record<string, string>, header: string | undefined, authToken: string): boolean {
+  if (!authToken || !header) return false;
+  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
+  const expected = createHmac("sha1", authToken).update(data).digest("base64");
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Twilio's test number shows only plain text, so buttons and lists become numbered choices. */
+export function plainText(body: any): { text: string; options: { id: string; title: string }[] } {
+  const i = body?.interactive;
+  if (body?.type === "text") return { text: String(body.text?.body ?? ""), options: [] };
+  if (body?.type === "template") {
+    const params: string[] = (body.template?.components?.[0]?.parameters ?? []).map((p: any) => String(p.text));
+    return { text: params.join(" · "), options: [] };
+  }
+  if (i?.type === "cta_url") return { text: `${i.body?.text ?? ""}\n\n${i.action?.parameters?.display_text ?? "Open"}: ${i.action?.parameters?.url ?? ""}`, options: [] };
+  const opts: { id: string; title: string }[] =
+    i?.type === "button" ? i.action.buttons.map((b: any) => ({ id: b.reply.id, title: b.reply.title }))
+    : i?.type === "list" ? i.action.sections.flatMap((sec: any) => sec.rows.map((r: any) => ({ id: r.id, title: r.title })))
+    : [];
+  const lines = opts.map((o, n) => `${n + 1}. ${o.title}`).join("\n");
+  return { text: `${i?.body?.text ?? ""}${opts.length ? `\n\nReply with a number:\n${lines}` : ""}`, options: opts };
+}
+
 export class WhatsApp {
   private sim = new Map<string, SimMessage[]>();
+  private choices = new Map<string, { id: string; title: string }[]>();
   constructor(private cfg: Config) {}
+
+  get viaTwilio(): boolean {
+    return !!(this.cfg.TWILIO_ACCOUNT_SID && this.cfg.TWILIO_AUTH_TOKEN);
+  }
+
+  /** A typed number answers the last numbered choice sent to this person through Twilio. */
+  resolveChoice(phone: string, text: string): string {
+    const n = /^\s*(\d{1,2})\s*$/.exec(text);
+    const list = this.choices.get(phone);
+    if (n && list && list[Number(n[1]) - 1]) return list[Number(n[1]) - 1].id;
+    const byTitle = list?.find((o) => o.title.toLowerCase() === text.trim().toLowerCase());
+    return byTitle ? byTitle.id : text;
+  }
+
+  private async postTwilio(body: any) {
+    const to = String(body.to);
+    const { text, options } = plainText(body);
+    if (options.length) this.choices.set(to, options);
+    const form = new URLSearchParams({ From: this.cfg.TWILIO_WHATSAPP_FROM, To: `whatsapp:+${to}`, Body: text.slice(0, 1600) });
+    const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${this.cfg.TWILIO_ACCOUNT_SID}/Messages.json`, {
+      method: "POST",
+      headers: { Authorization: `Basic ${Buffer.from(`${this.cfg.TWILIO_ACCOUNT_SID}:${this.cfg.TWILIO_AUTH_TOKEN}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    if (!res.ok) console.error("[twilio] send failed", res.status, (await res.text()).slice(0, 300));
+    else console.log("[twilio] sent", body.type);
+  }
 
   simInbox(phone: string): SimMessage[] {
     return this.sim.get(phone) ?? [];
@@ -95,6 +150,7 @@ export class WhatsApp {
       this.sim.set(body.to, list.slice(-50));
       return;
     }
+    if (this.viaTwilio && !String(body.to).startsWith("u:")) return this.postTwilio(body);
     if (!this.cfg.WHATSAPP_TOKEN || !this.cfg.WHATSAPP_PHONE_NUMBER_ID) {
       console.log("[whatsapp:dry-run]", JSON.stringify(body));
       return;

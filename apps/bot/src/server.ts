@@ -6,7 +6,7 @@ import { Payments } from "./flows.js";
 import { TestnetLedger } from "./ledger.js";
 import { bootstrap, masterKey } from "./setup.js";
 import { FileStore } from "./store.js";
-import { WhatsApp, incomingMessages, validSignature, subscribeApp } from "./whatsapp.js";
+import { WhatsApp, incomingMessages, validSignature, subscribeApp, validTwilioSignature } from "./whatsapp.js";
 import { mountApi, type Live } from "./api.js";
 import type { Ledger } from "./bot.js";
 
@@ -57,6 +57,28 @@ app.post("/webhook", async (c) => {
     bot.handle(m.from, m.text, { username: m.username, bsuid: m.bsuid }).catch((e) => console.error("[bot]", e));
   }
   return c.text("ok");
+});
+
+// Twilio's WhatsApp test number posts incoming messages here as a form.
+app.post("/twilio", async (c) => {
+  const form = await c.req.parseBody();
+  const params: Record<string, string> = {};
+  for (const [k, v] of Object.entries(form)) if (typeof v === "string") params[k] = v;
+  const proto = c.req.header("x-forwarded-proto") ?? "https";
+  const url = `${proto}://${c.req.header("host")}${new URL(c.req.url).pathname}`;
+  if (!validTwilioSignature(url, params, c.req.header("x-twilio-signature"), config.TWILIO_AUTH_TOKEN)) {
+    console.error("[twilio] bad signature");
+    return c.text("bad signature", 401);
+  }
+  const from = (params.From ?? "").replace(/\D/g, "");
+  const id = params.MessageSid ?? "";
+  if (from && id && !seen.has(id)) {
+    seen.add(id);
+    const text = wa.resolveChoice(from, params.ButtonPayload || params.Body || "");
+    console.log("[twilio] message in", text.slice(0, 20));
+    bot.handle(from, text, {}).catch((e) => console.error("[bot]", e));
+  }
+  return c.body("<Response></Response>", 200, { "Content-Type": "text/xml" });
 });
 
 serve({ fetch: app.fetch, port: config.PORT }, (i) => {
